@@ -147,6 +147,16 @@ export function setRuntimeAnthropicKey(k) {
   save();
 }
 
+// מפתח הקליטה הישירה ל-CRM החדש (גובר על CRM_INTAKE_KEY) — POST /admin/token {crmIntake:{key, url?}}; {crmIntake:null} מכבה
+export function getRuntimeCrmIntake() {
+  const c = state.runtime?.crmIntake;
+  return c && c.key ? c : null;
+}
+export function setRuntimeCrmIntake(c) {
+  state.runtime.crmIntake = c && c.key ? { key: c.key, ...(c.url ? { url: c.url } : {}) } : null;
+  save();
+}
+
 // פרוקסי המנוי בזמן ריצה (גובר על LLM_PROXY_*) — POST /admin/token {llmProxy:{url,secret}}
 // {llmProxy:null} מחזיר את נועה ל-API בתשלום.
 export function getRuntimeLlmProxy() {

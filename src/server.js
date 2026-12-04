@@ -49,6 +49,7 @@ import {
   getUsage,
   setRuntimeAnthropicKey,
   setRuntimeLlmProxy,
+  setRuntimeCrmIntake,
   getCampaign,
   setCampaign,
   getSalesFreeze,
@@ -67,6 +68,7 @@ import { startSequence, startDripScheduler } from "./drip.js";
 import { matchAutomation, automationStatus, staysUnsubscribed } from "./automation-skip.js";
 import { alertAdmin, runWatchdog } from "./watchdog.js";
 import { handleCrmEvent } from "./crm-events.js";
+import { registerLeadEverywhere, crmIntakeStatus, crmIntakeSelfTest } from "./crm-intake.js";
 
 // המרת טלפון לפורמט וואטסאפ בינלאומי: 0546641264 → 972546641264
 // מנהל לקוח "תרפיית מימדים" ב-Fireberry — לשם עוברים לידים שחוזרים ממבצעים (ממתינים לחלוקה)
@@ -295,7 +297,8 @@ async function processWhatsApp(msg) {
     const camp = campaign || {};
     updateLead(msg.from, { campaignTs: Date.now(), campaignName: camp.name || "", campaignVia: "button", status: "hot" });
     console.log(`🎯 ${msg.name || msg.from} רוצה להירשם (${camp.name})`);
-    registerCampaignLead({ name: msg.name || l.name, phone: msg.from, sourceValue: camp.sourceValue || camp.name || "מבצע", ownerId: camp.ownerId || "" })
+    registerLeadEverywhere({ name: msg.name || l.name, phone: msg.from, sourceValue: camp.sourceValue || camp.name || "מבצע", ownerId: camp.ownerId || "",
+      via: "button", campaign: camp.name || "", freeText: `לחץ/ה בוואטסאפ: "${(msg.text || "").slice(0, 60)}" (${camp.name || "מבצע"})` })
       .then((r) => { if (r?.accountId) updateLead(msg.from, { fireberryId: r.accountId }); })
       .catch((e) => console.error("[campaign]", e.message));
     if (getAlertPhone()) {
@@ -363,7 +366,8 @@ async function processWhatsApp(msg) {
   if (engaged) {
     updateLead(msg.from, { campaignTs: Date.now(), campaignName: campaign.name || "", campaignVia: "reply" });
     console.log(`🎯 ${msg.name || msg.from} חזר/ה מתפוצה בתשובה כתובה (${campaign.name})`);
-    await registerCampaignLead({ name: msg.name || l.name, phone: msg.from, sourceValue: campaign.sourceValue || campaign.name || "מבצע", ownerId: campaign.ownerId || "" })
+    await registerLeadEverywhere({ name: msg.name || l.name, phone: msg.from, sourceValue: campaign.sourceValue || campaign.name || "מבצע", ownerId: campaign.ownerId || "",
+      via: "reply", campaign: campaign.name || "", freeText: `ענה/תה בוואטסאפ לתפוצה (${campaign.name || "מבצע"})` })
       .then((r) => { if (r?.accountId) updateLead(msg.from, { fireberryId: r.accountId }); })
       .catch((e) => console.error("[campaign-reply]", e.message));
   }
@@ -562,6 +566,8 @@ const server = http.createServer(async (req, res) => {
         fallback: Boolean(activeLlmProxy() && activeAnthropicKey()),
       },
       fireberryErrors: fireberryErrors(),
+      // הקליטה הישירה ל-CRM החדש (בלי המפתח עצמו)
+      crmIntake: crmIntakeStatus(),
       // צריכה היום לפי מודל + הערכת עלות בדולרים (מחירון ב-claude.js)
       usageToday: getUsage(1).map((u) => ({ ...u, usd: +estimateCost(u).toFixed(3) })),
       studentSet: studentSetSize(),
@@ -1032,6 +1038,15 @@ const server = http.createServer(async (req, res) => {
       updated.push(`model=${activeModel()}`);
       console.log(`🧠 מודל הוחלף → ${activeModel()}`);
     }
+    // הקליטה הישירה ל-CRM החדש: {crmIntake:{key, url?}}; {crmIntake:null} מכבה (חזרה ל-CRM_INTAKE_KEY אם יש)
+    if ("crmIntake" in body) {
+      const c = body.crmIntake;
+      if (c && !(typeof c.key === "string" && c.key.length >= 20)) return send(res, 400, { error: "crmIntake.key חסר או קצר" });
+      if (c && c.url && !/^https:\/\//.test(c.url)) return send(res, 400, { error: "crmIntake.url חייב להיות https" });
+      setRuntimeCrmIntake(c || null);
+      updated.push(`crmIntake=${c ? "on" : "off"}`);
+      console.log(c ? "🧾 מפתח הקליטה ל-CRM עודכן" : "🧾 הקליטה ל-CRM כובתה");
+    }
     if (body.servicePhone) {
       setServicePhone(normalizePhone(body.servicePhone));
       updated.push("servicePhone");
@@ -1042,6 +1057,12 @@ const server = http.createServer(async (req, res) => {
     }
     if (!updated.length) return send(res, 400, { error: "לא סופק טוקן תקין" });
     return send(res, 200, { updated });
+  }
+
+  // בדיקת החיבור ל-CRM בלי ליד (קישור למפתח שלא קיים → 404 found:false = המפתח וההרשאה תקינים)
+  if (req.method === "GET" && path === "/admin/crm-intake-test") {
+    if (url.searchParams.get("secret") !== config.webhookSecret) return send(res, 401, { error: "unauthorized" });
+    return send(res, 200, await crmIntakeSelfTest());
   }
 
   // אימות webhook של Meta
@@ -1113,7 +1134,10 @@ const server = http.createServer(async (req, res) => {
     pushAssistantTurn(phone, `[השאיר/ה פרטים בדף ${tag}: ${prefs || "בלי העדפות"}. יועץ לימודים אמור לחזור אליו/ה]`);
     const student = studentStatus(phone);
     console.log(`🖤 ליד מדף נחיתה "${tag}": ${name} ${phone} | ${prefs}${student ? " | תלמיד/ה קיים/ת" : ""}`);
-    registerCampaignLead({ name, phone, sourceValue: source || `${tag} | ${prefs}`.slice(0, 120), ownerId: body.ownerId || TM_OWNER_ID })
+    const notes = [prefs, String(body.notes || "").slice(0, 1800), body.callback ? `לחזור: ${String(body.callback).slice(0, 30)}` : ""].filter(Boolean).join(" || ");
+    registerLeadEverywhere({ name, phone, sourceValue: source || `${tag} | ${prefs}`.slice(0, 120), ownerId: body.ownerId || TM_OWNER_ID,
+      via: "landing", campaign: tag, form: tag, freeText: `השאיר/ה פרטים בדף ${tag}${notes ? ": " + notes : ""}`, utm: body.utm,
+      landingPage: String(body.page || body.landing || "").slice(0, 200) || (source === "blackfriday" ? "https://cmtm.co.il/blackfriday/" : source || null) })
       .then((r) => {
         if (r?.accountId) {
           updateLead(phone, { fireberryId: r.accountId });
