@@ -4,6 +4,7 @@
 // Fireberry נשאר), ואז ה-CRM מקבל את מזהה הכרטיס ב-Fireberry (/intake/link).
 // תקלה ב-CRM אף פעם לא עוצרת את המסלול ל-Fireberry. אין מפתח → מדלגים בשקט (הגשר בפורטל ממשיך לתפוס).
 // המפתח: POST /admin/token {crmIntake:{key, url?}} (נשמר בדיסק, כמו שאר הטוקנים) או CRM_INTAKE_KEY בסביבה. לא מודפס אף פעם.
+import { createHash } from "node:crypto";
 import { getRuntimeCrmIntake } from "./store.js";
 import { registerCampaignLead, waToIsraeli } from "./fireberry.js";
 
@@ -62,7 +63,8 @@ function parseUtm(s) {
  */
 export async function registerLeadEverywhere({ name, phone, sourceValue, ownerId, via, campaign, form, freeText, utm, landingPage }) {
   const ts = Date.now();
-  const intake_key = `nova:${via}:${phone}:${ts}`;
+  // RF0512 (05.12): המפתח נשמר ביומן של ה-CRM - בלי מספר הטלפון עצמו, רק טביעה שלו
+  const intake_key = `nova:${via}:${createHash("sha256").update(String(phone)).digest("hex").slice(0, 16)}:${ts}`;
   const u = parseUtm(utm);
   // מקור: לפי utm_source של הדף; בלי utm - לחיצה/תשובה בוואטסאפ ודף מבצע שנשלח בתפוצת וואטסאפ (בלאק פריידי) = וואטסאפ
   const fromUtm = (UTM_SOURCE_CODE.find(([re]) => re.test(u.utm_source || "")) || [])[1];
@@ -85,17 +87,24 @@ export async function registerLeadEverywhere({ name, phone, sourceValue, ownerId
       flow_name: via === "landing" ? "נובה - טופס דף נחיתה" : via === "button" ? "נובה - כפתור קמפיין בוואטסאפ" : "נובה - תשובה לתפוצה בוואטסאפ",
       form_name: form || campaign || null,
     }).catch((e) => ({ error: e.message }));
-    const good = crm && crm.status < 300 && (crm.action || crm.accepted === false);
-    if (good) { stats.ok++; stats.lastAction = crm.action || `accepted:false ${crm.reason || ""}`.trim(); }
-    else { stats.failed++; stats.lastError = String(crm?.error || crm?.message || `status ${crm?.status}`).slice(0, 120); }
+    // RF0512 (05.12): רק ליד שה-CRM באמת רשם נחשב הצלחה. "accepted:false" (הקליטה כבויה ב-CRM) = הליד לא נכנס = כישלון
+    const good = crm && crm.status < 300 && crm.accepted !== false && !!crm.action;
+    if (good) { stats.ok++; stats.lastAction = crm.action; }
+    else {
+      stats.failed++;
+      stats.lastError = String(crm?.accepted === false ? `accepted:false ${crm.reason || ""}`.trim() : crm?.error || crm?.message || `status ${crm?.status}`).slice(0, 120);
+    }
     stats.lastTs = ts;
-    console.log(`🧾 CRM קליטה (${via}): ${good ? crm.action || "accepted:false" : "נכשל - " + stats.lastError}`);
+    console.log(`🧾 CRM קליטה (${via}): ${good ? crm.action : "נכשל - " + stats.lastError}`);
   }
   const r = await registerCampaignLead({ name, phone, sourceValue, ownerId });
-  if (r?.accountId && crm?.id) {
-    post("/link", { intake_key, fireberry_account_id: r.accountId })
+  if (r?.accountId && crm && !crm.skipped && crm.accepted !== false) {
+    const link = () => post("/link", { intake_key, fireberry_account_id: r.accountId })
       .then((l) => { if (l?.account) stats.linked++; else console.log(`🧾 CRM קישור: ${l?.status || l?.error || "?"}`); })
       .catch(() => {});
+    if (crm.id) link();
+    // RF0512 (05.12): אין תשובה (פג זמן / 5xx) - ייתכן שה-CRM בכל זאת רשם. מנסים לקשר אחרי 20 שניות; אם לא נרשם, ה-CRM עונה 404 ולא נוצר כלום
+    else if (crm.error || crm.status >= 500 || crm.status === 429) setTimeout(link, 20_000);
   }
   return r;
 }
