@@ -68,7 +68,7 @@ import { startSequence, startDripScheduler } from "./drip.js";
 import { matchAutomation, automationStatus, staysUnsubscribed } from "./automation-skip.js";
 import { alertAdmin, runWatchdog } from "./watchdog.js";
 import { handleCrmEvent } from "./crm-events.js";
-import { registerLeadEverywhere, crmIntakeStatus, crmIntakeSelfTest } from "./crm-intake.js";
+import { registerLeadEverywhere, crmIntakeStatus, crmIntakeSelfTest, crmHotLead } from "./crm-intake.js";
 
 // המרת טלפון לפורמט וואטסאפ בינלאומי: 0546641264 → 972546641264
 // מנהל לקוח "תרפיית מימדים" ב-Fireberry — לשם עוברים לידים שחוזרים ממבצעים (ממתינים לחלוקה)
@@ -291,6 +291,25 @@ async function processWhatsApp(msg) {
         .catch(() => {});
     }
   }
+  // R122 BOTHOT (מקס 06.12.2026 "כן התראות וואטספ"): הליד החם נכנס ישר ל-CRM החדש - "🔥 ליד חם מהבוט" בתור של סמדר + הסיבה
+  // ביומן הכרטיס. קריאה אחת להודעה: תלונה (פעם ב-12 שעות לליד) קודמת לליד שנהיה חם עכשיו. כפתור "רוצה להירשם" בקמפיין
+  // מסומן חם בקליטה של הקמפיין עצמה (למטה). תלמיד/ה - אף פעם.
+  if (!studentCode) {
+    const ck = `crmhot_complaint_${msg.from}`;
+    const complaint = COMPLAINT_RE.test(msg.text || "") && Date.now() - getLastAlert(ck) > 12 * 3600000;
+    const hotNow = becameHot && decision._guardrail !== "campaign_register";
+    if (complaint || hotNow) {
+      const reason = complaint ? "מתלונן/ת שלא חזרו אליו/ה"
+        : decision.handoff ? (decision.handoff_reason || "ביקש/ה לדבר עם נציג/ה") : `ציון חום גבוה (${l.score})`;
+      const freeText = [
+        msg.text ? `כתב/ה לנועה: "${String(msg.text).slice(0, 300)}"` : null,
+        decision.lead_summary ? `סיכום נועה: ${String(decision.lead_summary).slice(0, 600)}` : null,
+      ].filter(Boolean).join("\n");
+      crmHotLead({ name: msg.name || l.name, phone: msg.from, reason, freeText })
+        .then((r) => { if (complaint && r?.ok) setLastAlert(ck); })
+        .catch((e) => console.error("[crm-hot]", e.message));
+    }
+  }
 
   // קמפיין: "אני רוצה להרשם" → כרטיס ב-CRM עם "הגיע ממבצע", פנייה חוזרת, ליד חם, התראה לסמדר
   if (decision._guardrail === "campaign_register") {
@@ -298,7 +317,8 @@ async function processWhatsApp(msg) {
     updateLead(msg.from, { campaignTs: Date.now(), campaignName: camp.name || "", campaignVia: "button", status: "hot" });
     console.log(`🎯 ${msg.name || msg.from} רוצה להירשם (${camp.name})`);
     registerLeadEverywhere({ name: msg.name || l.name, phone: msg.from, sourceValue: camp.sourceValue || camp.name || "מבצע", ownerId: camp.ownerId || "",
-      via: "button", campaign: camp.name || "", freeText: `לחץ/ה בוואטסאפ: "${(msg.text || "").slice(0, 60)}" (${camp.name || "מבצע"})` })
+      via: "button", campaign: camp.name || "", freeText: `לחץ/ה בוואטסאפ: "${(msg.text || "").slice(0, 60)}" (${camp.name || "מבצע"})`,
+      hot: true, hotReason: `${camp.name || "מבצע"}: רוצה להירשם` })   // R122 BOTHOT
       .then((r) => { if (r?.accountId) updateLead(msg.from, { fireberryId: r.accountId }); })
       .catch((e) => console.error("[campaign]", e.message));
     if (getAlertPhone()) {

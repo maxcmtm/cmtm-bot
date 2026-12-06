@@ -61,10 +61,12 @@ function parseUtm(s) {
  * ליד אחד: CRM קודם, אחר כך Fireberry (registerCampaignLead, בדיוק כמו קודם), ואז קישור. מחזיר את התוצאה של Fireberry.
  * via: "landing" | "button" | "reply"
  */
-export async function registerLeadEverywhere({ name, phone, sourceValue, ownerId, via, campaign, form, freeText, utm, landingPage }) {
+// RF0512 (05.12): המפתח נשמר ביומן של ה-CRM - בלי מספר הטלפון עצמו, רק טביעה שלו
+const intakeKey = (via, phone, ts) => `nova:${via}:${createHash("sha256").update(String(phone)).digest("hex").slice(0, 16)}:${ts}`;
+
+export async function registerLeadEverywhere({ name, phone, sourceValue, ownerId, via, campaign, form, freeText, utm, landingPage, hot, hotReason }) {
   const ts = Date.now();
-  // RF0512 (05.12): המפתח נשמר ביומן של ה-CRM - בלי מספר הטלפון עצמו, רק טביעה שלו
-  const intake_key = `nova:${via}:${createHash("sha256").update(String(phone)).digest("hex").slice(0, 16)}:${ts}`;
+  const intake_key = intakeKey(via, phone, ts);
   const u = parseUtm(utm);
   // מקור: לפי utm_source של הדף; בלי utm - לחיצה/תשובה בוואטסאפ ודף מבצע שנשלח בתפוצת וואטסאפ (בלאק פריידי) = וואטסאפ
   const fromUtm = (UTM_SOURCE_CODE.find(([re]) => re.test(u.utm_source || "")) || [])[1];
@@ -86,6 +88,8 @@ export async function registerLeadEverywhere({ name, phone, sourceValue, ownerId
       flow_id: "nova",
       flow_name: via === "landing" ? "נובה - טופס דף נחיתה" : via === "button" ? "נובה - כפתור קמפיין בוואטסאפ" : "נובה - תשובה לתפוצה בוואטסאפ",
       form_name: form || campaign || null,
+      // R122 BOTHOT: "רוצה להירשם" בכפתור קמפיין = ליד חם, מסומן בתור של סמדר
+      ...(hot ? { hot: true, hot_reason: (hotReason || "ליד חם").slice(0, 300) } : {}),
     }).catch((e) => ({ error: e.message }));
     // RF0512 (05.12): רק ליד שה-CRM באמת רשם נחשב הצלחה. "accepted:false" (הקליטה כבויה ב-CRM) = הליד לא נכנס = כישלון
     const good = crm && crm.status < 300 && crm.accepted !== false && !!crm.action;
@@ -107,6 +111,40 @@ export async function registerLeadEverywhere({ name, phone, sourceValue, ownerId
     else if (crm.error || crm.status >= 500 || crm.status === 429) setTimeout(link, 20_000);
   }
   return r;
+}
+
+/**
+ * R122 BOTHOT (מקס 06.12.2026 "כן התראות וואטספ"): ליד שנהיה חם אצל נועה (ביקש/ה אדם, ציון חום גבוה, מתלונן/ת שלא חזרו)
+ * נכנס ישר ל-CRM החדש עם hot:true. ב-CRM: הכרטיס מסומן "🔥 ליד חם מהבוט" בתור של סמדר (72 שעות) והסיבה נרשמת ביומן הכרטיס.
+ * מספר חדש = ליד חדש בתור; ליד שיושב אצל נציג/ה = חוזר לתור (כמו פנייה חוזרת, כלל D1); תלמיד/ה = לא מסומן/ת.
+ * Fireberry נשאר כמו שהוא (markHotLead / touchReturningLead במסלול הרגיל). אין מפתח → מדלגים בשקט.
+ */
+export async function crmHotLead({ name, phone, reason, freeText }) {
+  if (!crmIntakeConfig().key) return { skipped: true };
+  const ts = Date.now();
+  stats.sent++;
+  const r = await post("", {
+    intake_key: intakeKey("hot", phone, ts),
+    phone: waToIsraeli(phone),
+    full_name: name || null,
+    source_code: 10,
+    hot: true,
+    hot_reason: String(reason || "ליד חם").slice(0, 300),
+    free_text: freeText ? String(freeText).slice(0, 2000) : null,
+    inquired_at: new Date(ts).toISOString(),
+    flow_id: "nova",
+    flow_name: "נובה - ליד חם בוואטסאפ",
+    form_name: "ליד חם מהבוט",
+  }).catch((e) => ({ error: e.message }));
+  const ok = !!(r && r.status < 300 && r.accepted !== false && r.action);
+  if (ok) { stats.ok++; stats.lastAction = `hot:${r.action}`; }
+  else {
+    stats.failed++;
+    stats.lastError = String(r?.accepted === false ? `accepted:false ${r.reason || ""}`.trim() : r?.error || r?.message || `status ${r?.status}`).slice(0, 120);
+  }
+  stats.lastTs = ts;
+  console.log(`🔥 CRM ליד חם: ${ok ? r.action : "נכשל - " + stats.lastError}`);
+  return { ok, action: r?.action || null };
 }
 
 // בדיקת חיבור בלי ליד: קישור למפתח שלא קיים → 404 {found:false} מוכיח שהמפתח וההרשאה עובדים, בלי ליצור כלום

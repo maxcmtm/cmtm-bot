@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "node src/server.js",
-    "test": "node test/run.js",
+    "test": "node test/run.js && node test/crm-intake-hot.js",
     "chat": "node test/chat.js"
   },
   "license": "UNLICENSED"
