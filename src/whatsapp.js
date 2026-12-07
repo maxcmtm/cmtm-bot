@@ -4,6 +4,18 @@ import { getRuntimeToken, getGroqToken } from "./store.js";
 
 const GRAPH = "https://graph.facebook.com/v21.0";
 
+// NOA2CRM (07.12.2026): מאזין לכל שליחה מוצלחת (טקסט ותבנית) - server.js מחבר אותו לרישום ההודעה בכרטיס ב-CRM.
+// מקבל {to, kind: "text"|"template", text?, template?, params?, id (wamid), by?}. תקלה במאזין לא נוגעת בשליחה.
+let sentListener = null;
+export function onSent(fn) { sentListener = fn; }
+function notifySent(info) {
+  try { sentListener?.(info); } catch (e) { console.error("[whatsapp] onSent:", e.message); }
+}
+// מזהה ההודעה שמטא מחזירה (wamid) - כדי שאותה הודעה לא תירשם פעמיים
+async function sentId(res) {
+  try { return (await res.json())?.messages?.[0]?.id || ""; } catch { return ""; }
+}
+
 // הטוקן הפעיל: עדכון בזמן ריצה גובר על משתנה הסביבה
 export function activeToken() {
   return getRuntimeToken() || config.whatsapp.token;
@@ -42,6 +54,9 @@ export function parseIncoming(body) {
           type: isButton ? "text" : m.type,
           text: m.type === "text" ? m.text?.body || "" : isButton ? m.button?.text || "" : interactiveText,
           audioId: m.type === "audio" ? m.audio?.id || "" : "",
+          ts: Number(m.timestamp) > 0 ? Number(m.timestamp) * 1000 : Date.now(), // NOA2CRM: זמן ההודעה אצל וואטסאפ
+          caption: m[m.type]?.caption || "", // NOA2CRM: הכיתוב של תמונה/וידאו/מסמך (לכרטיס ב-CRM)
+          emoji: m.type === "reaction" ? m.reaction?.emoji || "" : "",
         });
       }
     }
@@ -111,7 +126,9 @@ export async function sendTemplate(to, templateName, params = []) {
     console.error(`[whatsapp] template ${templateName} → ${res.status}: ${t}`);
     return { ok: false, status: res.status };
   }
-  return { ok: true };
+  const id = await sentId(res);
+  notifySent({ to, kind: "template", template: templateName, params, id });
+  return { ok: true, id };
 }
 
 // הורדת מדיה (הודעה קולית וכו') מ-Meta: קודם מקבלים URL זמני, ואז את הקובץ עצמו
@@ -184,7 +201,8 @@ export async function sendTypingIndicator(messageId) {
 }
 
 // שליחת הודעת טקסט (session) ללקוח דרך Meta. יבש אם אין טוקן.
-export async function sendText(to, text) {
+// opts.by = "staff": נשלח מהדאשבורד / מאוטומציה ולא מנועה (נרשם בכרטיס עם "[מזכירות]")
+export async function sendText(to, text, opts = {}) {
   if (!activeToken() || !config.whatsapp.phoneNumberId) {
     console.log(`[whatsapp:DRY] → ${to}: ${text}`);
     return { dryRun: true };
@@ -208,5 +226,7 @@ export async function sendText(to, text) {
     console.error(`[whatsapp] send ${res.status}: ${t}`);
     return { ok: false, status: res.status };
   }
-  return { ok: true };
+  const id = await sentId(res);
+  notifySent({ to, kind: "text", text, id, by: opts.by || "" });
+  return { ok: true, id };
 }

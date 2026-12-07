@@ -10,7 +10,7 @@ import { config, ROOT } from "./config.js";
 import { handleMessage } from "./brain.js";
 import { summarizeLead, activeModel, activeAnthropicKey, activeLlmProxy, estimateCost, PRICES } from "./claude.js";
 import { updateLead as fireberryUpdate, findAccountByPhone, upsertBotSummary, touchReturningLead, isOptedOutByPhone, markOptedOut, markOptedOutByPhone, createAccount, confirmTrialAttendance, markHotLead, registerCampaignLead, logConversation, fireberryErrors, waToIsraeli, studentStatus, STUDENT_STATUS_NAMES, studentSetSize, getStudentInfo } from "./fireberry.js";
-import { verifyWebhook, parseIncoming, parseStatuses, sendText, sendTemplate, activeToken, sendTypingIndicator, downloadMedia, transcribeAudio, getNumberQuality } from "./whatsapp.js";
+import { verifyWebhook, parseIncoming, parseStatuses, sendText, sendTemplate, activeToken, sendTypingIndicator, downloadMedia, transcribeAudio, getNumberQuality, onSent } from "./whatsapp.js";
 import {
   getLastAlert,
   setLastAlert,
@@ -69,6 +69,10 @@ import { matchAutomation, automationStatus, staysUnsubscribed } from "./automati
 import { alertAdmin, runWatchdog } from "./watchdog.js";
 import { handleCrmEvent } from "./crm-events.js";
 import { registerLeadEverywhere, crmIntakeStatus, crmIntakeSelfTest, crmHotLead } from "./crm-intake.js";
+import { crmLogInbound, crmLogSent, crmMessagesStatus } from "./crm-messages.js";
+
+// NOA2CRM (מקס 07.12.2026): כל הודעה שיוצאת מהמספר לליד נרשמת בכרטיס שלו ב-CRM (crm-messages.js מסנן מספרי צוות)
+onSent(crmLogSent);
 
 // המרת טלפון לפורמט וואטסאפ בינלאומי: 0546641264 → 972546641264
 // מנהל לקוח "תרפיית מימדים" ב-Fireberry — לשם עוברים לידים שחוזרים ממבצעים (ממתינים לחלוקה)
@@ -122,6 +126,9 @@ function campaignForLead(history) {
 // מעבד הודעת וואטסאפ אחת מ-Meta: מריץ את הבוט, שולח תשובה, מעדכן מצב
 async function processWhatsApp(msg) {
   if (alreadyProcessed(msg.id)) return;
+  // NOA2CRM (מקס 07.12.2026): כל הודעה שהליד כותב נכנסת לכרטיס ב-CRM - גם כשנועה מושהית/שותקת (הודעה קולית: אחרי התמלול)
+  const voice = msg.type === "audio" && msg.audioId;
+  if (!voice || isPaused()) crmLogInbound(msg);
   if (isPaused()) {
     console.log(`⏸️ הבוט מושהה — מתעלם מהודעה מ-${msg.name || msg.from}`);
     return;
@@ -131,6 +138,7 @@ async function processWhatsApp(msg) {
     sendTypingIndicator(msg.id);
     const media = await downloadMedia(msg.audioId);
     const transcript = media ? await transcribeAudio(media.buffer, media.mime) : null;
+    crmLogInbound(msg, transcript ? `🎤 ${transcript}` : "[הודעה קולית]");
     if (transcript) {
       msg.text = transcript;
       msg.type = "text";
@@ -588,6 +596,8 @@ const server = http.createServer(async (req, res) => {
       fireberryErrors: fireberryErrors(),
       // הקליטה הישירה ל-CRM החדש (בלי המפתח עצמו)
       crmIntake: crmIntakeStatus(),
+      // NOA2CRM: שיחות נועה → כרטיס ב-CRM (נכנסו / כבר היו / מחכות לכרטיס / ויתרנו)
+      crmMessages: crmMessagesStatus(),
       // צריכה היום לפי מודל + הערכת עלות בדולרים (מחירון ב-claude.js)
       usageToday: getUsage(1).map((u) => ({ ...u, usd: +estimateCost(u).toFixed(3) })),
       studentSet: studentSetSize(),
@@ -630,7 +640,7 @@ const server = http.createServer(async (req, res) => {
     const text = String(body.text || "").trim();
     if (!phone || phone.length < 11 || phone.length > 13) return send(res, 400, { error: "phone לא תקין" });
     if (!text) return send(res, 400, { error: "text חסר" });
-    const r = await sendText(phone, text);
+    const r = await sendText(phone, text, { by: "staff" });
     logSend({ kind: "text", phone, name: body.name || "", ok: !!(r.ok || r.dryRun), status: r.status || 200, preview: text.slice(0, 60) });
     if (!r.ok && !r.dryRun) return send(res, 502, { error: "השליחה נכשלה — יתכן שעברו 24 שעות מההודעה האחרונה של הלקוח" });
     getLead(phone, body.name || "");
@@ -831,7 +841,7 @@ const server = http.createServer(async (req, res) => {
     }
     const text = String(body.text || "").trim();
     if (!text) return send(res, 400, { error: "text חסר" });
-    const r = await sendText(phone, text);
+    const r = await sendText(phone, text, { by: "staff" });
     if (!r.ok && !r.dryRun) return send(res, 502, { error: "השליחה נכשלה — יתכן שעברו 24 שעות מההודעה האחרונה של הלקוח (מגבלת וואטסאפ)" });
     pushAssistantTurn(phone, `[מזכירות] ${text}`);
     updateLead(phone, { humanUntil: Date.now() + 8 * 3600000, nudgedTs: Date.now() });

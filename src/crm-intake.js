@@ -18,6 +18,9 @@ export function crmIntakeConfig() {
 }
 
 const stats = { sent: 0, ok: 0, failed: 0, linked: 0, lastAction: "", lastError: "", lastTs: 0 };
+// NOA2CRM (07.12.2026): אחרי קליטה מוצלחת (נפתח/עודכן כרטיס) crm-messages.js מכניס מיד את השיחה שחיכתה לכרטיס
+export const intakeHooks = { ok: null };
+const intakeOk = (phone) => { try { intakeHooks.ok?.(phone); } catch (e) { console.error("[crm-intake] hook:", e.message); } };
 export function crmIntakeStatus() {
   const c = crmIntakeConfig();
   return { configured: !!c.key, url: c.url, keyPrefix: c.key ? c.key.slice(0, 8) : "", ...stats };
@@ -93,7 +96,7 @@ export async function registerLeadEverywhere({ name, phone, sourceValue, ownerId
     }).catch((e) => ({ error: e.message }));
     // RF0512 (05.12): רק ליד שה-CRM באמת רשם נחשב הצלחה. "accepted:false" (הקליטה כבויה ב-CRM) = הליד לא נכנס = כישלון
     const good = crm && crm.status < 300 && crm.accepted !== false && !!crm.action;
-    if (good) { stats.ok++; stats.lastAction = crm.action; }
+    if (good) { stats.ok++; stats.lastAction = crm.action; intakeOk(phone); }
     else {
       stats.failed++;
       stats.lastError = String(crm?.accepted === false ? `accepted:false ${crm.reason || ""}`.trim() : crm?.error || crm?.message || `status ${crm?.status}`).slice(0, 120);
@@ -137,7 +140,7 @@ export async function crmHotLead({ name, phone, reason, freeText }) {
     form_name: "ליד חם מהבוט",
   }).catch((e) => ({ error: e.message }));
   const ok = !!(r && r.status < 300 && r.accepted !== false && r.action);
-  if (ok) { stats.ok++; stats.lastAction = `hot:${r.action}`; }
+  if (ok) { stats.ok++; stats.lastAction = `hot:${r.action}`; intakeOk(phone); }
   else {
     stats.failed++;
     stats.lastError = String(r?.accepted === false ? `accepted:false ${r.reason || ""}`.trim() : r?.error || r?.message || `status ${r?.status}`).slice(0, 120);

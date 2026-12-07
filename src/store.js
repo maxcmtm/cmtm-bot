@@ -234,6 +234,10 @@ export function logSend(entry) {
 }
 export function getSends() { return state.sends || []; }
 
+// NOA2CRM (07.12.2026): הודעות שעוד לא נכנסו לכרטיס ב-CRM (אין כרטיס עדיין / ה-CRM לא ענה) - ניסיון חוזר מדורג, שורד ריסטארט
+export function getCrmMsgRetry() { return state.crmMsgRetry || []; }
+export function setCrmMsgRetry(list) { state.crmMsgRetry = list; save(); }
+
 // טלפון המזכירות/שירות להסלמות של תלמידים קיימים
 export function getServicePhone() {
   return state.runtime?.servicePhone || "";
