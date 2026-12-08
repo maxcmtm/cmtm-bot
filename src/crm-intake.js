@@ -150,6 +150,35 @@ export async function crmHotLead({ name, phone, reason, freeText }) {
   return { ok, action: r?.action || null };
 }
 
+/**
+ * NOACARD (מקס 08.12.2026 "ולהכניס מי שרלוונטי למערכת"): מספר בלי כרטיס שכתב לנועה ושהשיחה שלו רלוונטית (noa-card.js)
+ * נכנס כליד רגיל דרך אותה קליטה (בלי hot). נקרא רק אחרי שה-CRM עצמו ענה "אין כרטיס" לטלפון הזה בכל צורה שלו.
+ */
+export async function crmNoaLead({ name, phone, reason, freeText }) {
+  if (!crmIntakeConfig().key) return { skipped: true };
+  const ts = Date.now();
+  stats.sent++;
+  const r = await post("", {
+    intake_key: intakeKey("chat", phone, ts),
+    phone: waToIsraeli(phone),
+    full_name: name || null,
+    source_code: 10,
+    free_text: freeText ? String(freeText).slice(0, 2000) : null,
+    inquired_at: new Date(ts).toISOString(),
+    flow_id: "nova",
+    flow_name: "נובה - פנייה בוואטסאפ",
+    form_name: `שיחה עם נועה: ${String(reason || "פנייה רלוונטית").slice(0, 80)}`,
+  }).catch((e) => ({ error: e.message }));
+  const ok = !!(r && r.status < 300 && r.accepted !== false && r.action);
+  if (ok) { stats.ok++; stats.lastAction = `chat:${r.action}`; intakeOk(phone); }
+  else {
+    stats.failed++;
+    stats.lastError = String(r?.accepted === false ? `accepted:false ${r.reason || ""}`.trim() : r?.error || r?.message || `status ${r?.status}`).slice(0, 120);
+  }
+  stats.lastTs = ts;
+  return { ok, action: r?.action || null, error: ok ? null : stats.lastError };
+}
+
 // בדיקת חיבור בלי ליד: קישור למפתח שלא קיים → 404 {found:false} מוכיח שהמפתח וההרשאה עובדים, בלי ליצור כלום
 export async function crmIntakeSelfTest() {
   if (!crmIntakeConfig().key) return { configured: false };

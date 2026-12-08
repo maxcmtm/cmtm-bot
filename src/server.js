@@ -70,6 +70,7 @@ import { alertAdmin, runWatchdog } from "./watchdog.js";
 import { handleCrmEvent } from "./crm-events.js";
 import { registerLeadEverywhere, crmIntakeStatus, crmIntakeSelfTest, crmHotLead } from "./crm-intake.js";
 import { crmLogInbound, crmLogSent, crmMessagesStatus } from "./crm-messages.js";
+import { noaCardAfterReply, noaCardStatus } from "./noa-card.js";
 
 // NOA2CRM (מקס 07.12.2026): כל הודעה שיוצאת מהמספר לליד נרשמת בכרטיס שלו ב-CRM (crm-messages.js מסנן מספרי צוות)
 onSent(crmLogSent);
@@ -302,6 +303,7 @@ async function processWhatsApp(msg) {
   // R122 BOTHOT (מקס 06.12.2026 "כן התראות וואטספ"): הליד החם נכנס ישר ל-CRM החדש - "🔥 ליד חם מהבוט" בתור של סמדר + הסיבה
   // ביומן הכרטיס. קריאה אחת להודעה: תלונה (פעם ב-12 שעות לליד) קודמת לליד שנהיה חם עכשיו. כפתור "רוצה להירשם" בקמפיין
   // מסומן חם בקליטה של הקמפיין עצמה (למטה). תלמיד/ה - אף פעם.
+  let hotIntakeNow = decision._guardrail === "campaign_register"; // NOACARD: הקליטה של ההודעה הזו פותחת כרטיס בעצמה
   if (!studentCode) {
     const ck = `crmhot_complaint_${msg.from}`;
     const complaint = COMPLAINT_RE.test(msg.text || "") && Date.now() - getLastAlert(ck) > 12 * 3600000;
@@ -313,11 +315,16 @@ async function processWhatsApp(msg) {
         msg.text ? `כתב/ה לנועה: "${String(msg.text).slice(0, 300)}"` : null,
         decision.lead_summary ? `סיכום נועה: ${String(decision.lead_summary).slice(0, 600)}` : null,
       ].filter(Boolean).join("\n");
+      hotIntakeNow = true;
       crmHotLead({ name: msg.name || l.name, phone: msg.from, reason, freeText })
         .then((r) => { if (complaint && r?.ok) setLastAlert(ck); })
         .catch((e) => console.error("[crm-hot]", e.message));
     }
   }
+  // NOACARD (מקס 08.12.2026 "ולהכניס מי שרלוונטי למערכת"): מספר בלי כרטיס ששאל/התעניין/ביקש נציג - נפתח ליד ב-CRM
+  // (רק אם ה-CRM עצמו ענה שאין לו כרטיס). ליד חם / כפתור קמפיין נפתחים בקליטה שלהם - כאן רק מסמנים.
+  noaCardAfterReply(msg.from, decision, { student: !!studentCode, unsubscribed: status === "unsubscribed" }, msg.text,
+    { skipOpen: hotIntakeNow });
 
   // קמפיין: "אני רוצה להרשם" → כרטיס ב-CRM עם "הגיע ממבצע", פנייה חוזרת, ליד חם, התראה לסמדר
   if (decision._guardrail === "campaign_register") {
@@ -512,6 +519,7 @@ const server = http.createServer(async (req, res) => {
       model: activeModel(),
       mode: activeAnthropicKey() ? "live" : "mock",
       whatsapp: config.whatsapp.phoneNumberId ? "connected" : "not-configured",
+      noaCard: (({ mode, opened, wouldOpen, failed }) => ({ mode, opened, wouldOpen, failed }))(noaCardStatus()), // מונים בלבד
     });
   }
 
@@ -598,6 +606,7 @@ const server = http.createServer(async (req, res) => {
       crmIntake: crmIntakeStatus(),
       // NOA2CRM: שיחות נועה → כרטיס ב-CRM (נכנסו / כבר היו / מחכות לכרטיס / ויתרנו)
       crmMessages: crmMessagesStatus(),
+      noaCard: noaCardStatus(),
       // צריכה היום לפי מודל + הערכת עלות בדולרים (מחירון ב-claude.js)
       usageToday: getUsage(1).map((u) => ({ ...u, usd: +estimateCost(u).toFixed(3) })),
       studentSet: studentSetSize(),

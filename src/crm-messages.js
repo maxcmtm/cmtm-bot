@@ -49,7 +49,7 @@ export function phoneForms(phone) {
   return [...new Set([local, local.slice(1), "972" + local.slice(1)])];
 }
 
-function isStaff(phone) {
+export function isStaff(phone) {
   const t = tail9(phone);
   return !!t && [ADMIN, getAlertPhone(), getServicePhone()].some((s) => s && tail9(s) === t);
 }
@@ -201,7 +201,13 @@ async function deliver(it, startedAt = Date.now()) {
   }
   stats.unmatched++;
   // כרטיס שנפתח אצל נועה בזמן הבדיקה הזו - לא מסמנים "אין כרטיס" (אחרת ההודעות ששוחררו עכשיו היו נענשות)
-  if ((nudgedAt.get(t) || 0) < startedAt) noCard.set(t, Date.now() + NO_CARD_MS);
+  if ((nudgedAt.get(t) || 0) < startedAt) {
+    noCard.set(t, Date.now() + NO_CARD_MS);
+    noCardAt.set(t, Date.now());
+    // NOACARD (08.12): ה-CRM אמר "אין כרטיס" - noa-card.js בודק אם השיחה רלוונטית ופותח ליד (לא עוצר את העובד)
+    try { Promise.resolve(noCardHooks.onNoCard?.(it.phone)).catch((e) => console.error("[crm-msg] no-card hook:", e.message)); }
+    catch (e) { console.error("[crm-msg] no-card hook:", e.message); }
+  }
   return { retry: true, unmatched: true, error: "no card" };
 }
 
@@ -210,9 +216,34 @@ export async function crmMessagesRetryTick() {
   const now = Date.now();
   for (const [k, v] of noCard) if (v <= now) noCard.delete(k);
   for (const [k, v] of nudgedAt) if (now - v > 3600e3) nudgedAt.delete(k);
+  for (const [k, v] of noCardAt) if (now - v > 3600e3) noCardAt.delete(k);
   if (!getCrmMsgRetry().some((x) => (x.nextTs || 0) <= now)) return 0;
   kick();
   return 1;
+}
+
+// NOACARD (08.12): onNoCard(phone) נקרא כשה-CRM ענה שאין כרטיס לטלפון בשום צורה (noa-card.js מחבר אותו)
+export const noCardHooks = { onNoCard: null };
+
+// NOACARD: ה-CRM עצמו ענה "אין כרטיס" לטלפון הזה בבדיקה אמיתית ב-90 השניות האחרונות (לא מהזיכרון של עשר הדקות:
+// בינתיים יכול היה להיפתח כרטיס מטופס באתר)
+const noCardAt = new Map();
+export function crmMessagesHasNoCard(phone, maxAgeMs = 90e3) {
+  const t = tail9(phone);
+  return !!t && Date.now() - (noCardAt.get(t) || 0) <= maxAgeMs;
+}
+
+// NOACARD: לשאול את ה-CRM שוב עכשיו על הטלפון הזה (ההודעות שלו שמחכות נשלחות מיד). נמצא כרטיס → נכנסות אליו;
+// אין כרטיס → onNoCard נקרא עם תשובה טרייה. מחזיר כמה הודעות מחכות.
+export function crmMessagesRecheck(phone) {
+  const t = tail9(phone);
+  if (!t) return 0;
+  noCard.delete(t);
+  const box = getCrmMsgRetry();
+  let n = 0;
+  for (const x of box) if (tail9(x.phone) === t) { x.nextTs = 0; n++; }
+  if (n) { setCrmMsgRetry(box); kick(); }
+  return n;
 }
 
 // כרטיס נפתח/עודכן אצל נועה (קליטה / ליד חם): ההודעות שחיכו לטלפון הזה נכנסות עכשיו
@@ -269,7 +300,7 @@ timer.unref?.();
 setTimeout(() => crmMessagesRetryTick().catch(() => {}), 30e3).unref?.();
 
 // לבדיקות בלבד
-export const _test = {
+export const _test = { noCardAt,
   noCard, nudgedAt, stats, isStaff,
   busy: () => running,
   idle: () => !running && !wakeTimer,
