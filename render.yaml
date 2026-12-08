@@ -21,8 +21,8 @@ services:
         value: cmtm-verify-7421
       - key: WEBHOOK_SECRET
         value: cmtm-wizup-7421
-      - key: DRIP_ENABLED
-        value: "true"
+      - key: DRIP_ENABLED   # Max 08.12.2026: Noa is reply-only; the code keeps the warm-up off whatever this says
+        value: "false"
       - key: LINK_INTRO_A
         value: https://vimeo.com/user107664930/review/419964904/82f05cd7f8
       - key: LINK_INTRO_B

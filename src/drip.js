@@ -215,10 +215,9 @@ export async function runNudgeCheck() {
 let timer = null;
 export function startDripScheduler() {
   if (timer) return;
-  if (!config.drip.enabled) {
-    console.log("⏸️ מנוע חימום מושבת (DRIP_ENABLED=false) — לא נשלחות תבניות. הבוט השיחתי פעיל.");
-    return;
-  }
+  // מקס 08.12.2026: גם כשהחימום כבוי (נועה עונה בלבד) הסבב השעתי ממשיך - רשימת התלמידים (מצב שירות בשיחה),
+  // כלב השמירה (התראות למקס) והניקוי. runDripCheck / runNudgeCheck חוזרות מיד בלי לשלוח (proactiveBlockedReason).
+  if (!config.drip.enabled) console.log("⏸️ חימום כבוי - נועה עונה בלבד: אין הודעת פתיחה, אין רצף חימום, אין תזכורות. הבוט השיחתי פעיל.");
   const everyMs = config.drip.checkMinutes * 60 * 1000;
   // רשימת התלמידים: טעינה בעלייה ורענון כל 6 שעות
   setTimeout(() => refreshStudentSet().catch((e) => console.error("[students]", e.message)), 8000);
@@ -229,7 +228,7 @@ export function startDripScheduler() {
     sweepTwinLeads(3).catch((e) => console.error("[sweep]", e.message)); // ניקוי תאומי-זבל מה-CRM
     import("./watchdog.js").then((w) => w.runWatchdog()).catch((e) => console.error("[watchdog]", e.message));
   }, everyMs);
-  console.log(
+  if (config.drip.enabled) console.log(
     `⏰ מנוע חימום פעיל: בדיקה כל ${config.drip.checkMinutes} דק' · מרווח ${config.drip.stepDays} ימים בין הודעות`
   );
 }

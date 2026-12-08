@@ -65,7 +65,9 @@ export const config = {
     maxHours: Number(process.env.NUDGE_MAX_HOURS || 23), // עד סגירת חלון ה-24 שעות
   },
   drip: {
-    enabled: process.env.DRIP_ENABLED !== "false", // מתג כיבוי לשליחת תבניות חימום
+    // מקס 08.12.2026: נועה עונה בלבד - בלי הודעות יזומות (הודעת פתיחה, רצף החימום, תזכורת המשך).
+    // כבוי בקוד ולא דרך DRIP_ENABLED ב-Render, כדי שפריסה או סנכרון הגדרות לא יחזירו אותו. הפעלה מחדש = שינוי קוד מכוון.
+    enabled: false,
     stepDays: Number(process.env.DRIP_STEP_DAYS || 3), // מרווח בין הודעות חימום
     quietHours: Number(process.env.DRIP_QUIET_HOURS || 48), // לא לשלוח אם ענה לאחרונה
     checkMinutes: Number(process.env.DRIP_CHECK_MINUTES || 60), // תדירות בדיקת הסקדולר
