@@ -67,7 +67,7 @@ function parseUtm(s) {
 // RF0512 (05.12): המפתח נשמר ביומן של ה-CRM - בלי מספר הטלפון עצמו, רק טביעה שלו
 const intakeKey = (via, phone, ts) => `nova:${via}:${createHash("sha256").update(String(phone)).digest("hex").slice(0, 16)}:${ts}`;
 
-export async function registerLeadEverywhere({ name, phone, sourceValue, ownerId, via, campaign, form, freeText, utm, landingPage, hot, hotReason }) {
+export async function registerLeadEverywhere({ name, phone, sourceValue, ownerId, via, campaign, form, freeText, utm, landingPage, hot, hotReason, promo, crmOnly }) {
   const ts = Date.now();
   const intake_key = intakeKey(via, phone, ts);
   const u = parseUtm(utm);
@@ -93,6 +93,7 @@ export async function registerLeadEverywhere({ name, phone, sourceValue, ownerId
       form_name: form || campaign || null,
       // R122 BOTHOT: "רוצה להירשם" בכפתור קמפיין = ליד חם, מסומן בתור של סמדר
       ...(hot ? { hot: true, hot_reason: (hotReason || "ליד חם").slice(0, 300) } : {}),
+      ...(promo ? { promo } : {}),   // PROMOTAB: הלשונית של המבצע בחלוקה של סמדר
     }).catch((e) => ({ error: e.message }));
     // RF0512 (05.12): רק ליד שה-CRM באמת רשם נחשב הצלחה. "accepted:false" (הקליטה כבויה ב-CRM) = הליד לא נכנס = כישלון
     const good = crm && crm.status < 300 && crm.accepted !== false && !!crm.action;
@@ -104,6 +105,7 @@ export async function registerLeadEverywhere({ name, phone, sourceValue, ownerId
     stats.lastTs = ts;
     console.log(`🧾 CRM קליטה (${via}): ${good ? crm.action : "נכשל - " + stats.lastError}`);
   }
+  if (crmOnly) return { ok: !!crm && !crm.error, crmOnly: true };   // PROMOTAB: תלמידים פעילים - בלי שינוי ב-Fireberry
   const r = await registerCampaignLead({ name, phone, sourceValue, ownerId });
   if (r?.accountId && crm && !crm.skipped && crm.accepted !== false) {
     const link = () => post("/link", { intake_key, fireberry_account_id: r.accountId })

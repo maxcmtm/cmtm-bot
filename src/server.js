@@ -124,6 +124,20 @@ function campaignForLead(history) {
   return null;
 }
 
+// PROMOTAB (מקס 21.12.2026 "כל מי שחוזר בהודעה תכניס אותו בלוח חלוקה בנפרד לסמדר"): קמפיין עם promo =
+// כל תשובה (כפתור, טקסט חופשי, תשובה שאוטומציה ענתה עליה), חוץ מבקשת הסרה, נרשמת ב-CRM פעם אחת עם קוד המבצע ומה שנכתב.
+// crmOnly = בלי לגעת בכרטיס ב-Fireberry (תלמידים פעילים: הסטטוס ומנהל הלקוח נשארים).
+function registerPromoReply(msg, lead, campaign) {
+  if (!campaign?.promo || lead?.campaignName === campaign.name) return false;
+  updateLead(msg.from, { campaignTs: Date.now(), campaignName: campaign.name || "", campaignVia: "reply" });
+  console.log(`🎯 ${msg.name || msg.from} חזר/ה להודעת ${campaign.name}`);
+  registerLeadEverywhere({ name: msg.name || lead?.name, phone: msg.from, sourceValue: campaign.sourceValue || campaign.name, ownerId: campaign.ownerId || "",
+    via: "reply", campaign: campaign.name || "", freeText: `כתב/ה בוואטסאפ: "${(msg.text || "").slice(0, 200)}" (${campaign.name})`, promo: campaign.promo, crmOnly: !!campaign.crmOnly })
+    .then((r) => { if (r?.accountId) updateLead(msg.from, { fireberryId: r.accountId }); })
+    .catch((e) => console.error("[promo-reply]", e.message));
+  return true;
+}
+
 // מעבד הודעת וואטסאפ אחת מ-Meta: מריץ את הבוט, שולח תשובה, מעדכן מצב
 async function processWhatsApp(msg) {
   if (alreadyProcessed(msg.id)) return;
@@ -169,6 +183,7 @@ async function processWhatsApp(msg) {
   const studentCode = studentStatus(msg.from); // תלמיד/ה קיים/ת? → מצב שירות
   // המזכירות/נציג ענו מהדאשבורד לאחרונה — השיחה אצל אדם, נועה לא מתערבת (רק מתריעה)
   if (lead.humanUntil && lead.humanUntil > Date.now()) {
+    registerPromoReply(msg, lead, campaignForLead(history));
     pushTurn(msg.from, msg.text, "[בטיפול אנושי — נועה לא ענתה]");
     updateLead(msg.from, { lastInboundTs: Date.now() });
     const key = `human_${msg.from}`;
@@ -186,6 +201,7 @@ async function processWhatsApp(msg) {
   if (auto) {
     pushTurn(msg.from, msg.text, `[ענתה אוטומציית "${auto.label}" — נועה שתקה]`);
     const isUnsub = auto.group === "unsubscribe";
+    if (!isUnsub) registerPromoReply(msg, lead, campaignForLead(history));
     updateLead(msg.from, {
       lastInboundTs: Date.now(),
       lastIntent: isUnsub ? "unsubscribe" : "automation", // לא "question" → בלי תזכורת עדינה
@@ -262,9 +278,10 @@ async function processWhatsApp(msg) {
   const becameHot = status === "hot" && !wasHot;
   // פניית שירות של תלמיד שדורשת אדם — התראה למזכירות (או למקס עד שיוגדר מספר שירות)
   if (studentCode && decision.handoff) {
-    const to = getServicePhone() || "972546641264";
+    // PROMOTAB: תשובה להודעת מבצע → למנהלת המכירות, לא לשירות
+    const to = (campaign?.promo && getAlertPhone()) || getServicePhone() || "972546641264";
     sendTemplate(to, "hot_lead_alert", [
-      `🎓 שירות: ${msg.name || l.name || "תלמיד/ה"}`,
+      `${campaign?.promo ? `🎯 ${campaign.name}` : "🎓 שירות"}: ${msg.name || l.name || "תלמיד/ה"}`,
       waToIsraeli(msg.from),
       (decision.handoff_reason || "פניית שירות של תלמיד/ה").slice(0, 120),
     ]).catch(() => {});
@@ -333,7 +350,7 @@ async function processWhatsApp(msg) {
     console.log(`🎯 ${msg.name || msg.from} רוצה להירשם (${camp.name})`);
     registerLeadEverywhere({ name: msg.name || l.name, phone: msg.from, sourceValue: camp.sourceValue || camp.name || "מבצע", ownerId: camp.ownerId || "",
       via: "button", campaign: camp.name || "", freeText: `לחץ/ה בוואטסאפ: "${(msg.text || "").slice(0, 60)}" (${camp.name || "מבצע"})`,
-      hot: true, hotReason: `${camp.name || "מבצע"}: רוצה להירשם` })   // R122 BOTHOT
+      hot: true, hotReason: `${camp.name || "מבצע"}: רוצה להירשם`, promo: camp.promo, crmOnly: !!camp.crmOnly })   // R122 BOTHOT
       .then((r) => { if (r?.accountId) updateLead(msg.from, { fireberryId: r.accountId }); })
       .catch((e) => console.error("[campaign]", e.message));
     if (getAlertPhone()) {
@@ -398,7 +415,9 @@ async function processWhatsApp(msg) {
   const engaged = campaign && l.campaignName !== campaign.name && decision.intent !== "unsubscribe" &&
     !NOT_ENGAGED.includes(decision._guardrail) &&
     (decision.handoff || ["question", "buying_signal", "request_human"].includes(decision.intent));
-  if (engaged) {
+  if (campaign?.promo) {
+    if (decision.intent !== "unsubscribe" && decision._guardrail !== "unsubscribe") registerPromoReply(msg, l, campaign);
+  } else if (engaged) {
     updateLead(msg.from, { campaignTs: Date.now(), campaignName: campaign.name || "", campaignVia: "reply" });
     console.log(`🎯 ${msg.name || msg.from} חזר/ה מתפוצה בתשובה כתובה (${campaign.name})`);
     await registerLeadEverywhere({ name: msg.name || l.name, phone: msg.from, sourceValue: campaign.sourceValue || campaign.name || "מבצע", ownerId: campaign.ownerId || "",
@@ -707,7 +726,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && body.template) {
       // קמפיין לפי תבנית: {template, name, sourceValue, reply, ownerId, buttons:[...], hours} ; {template, active:false} מוחק
       if (body.active === false) setCampaignFor(body.template, null);
-      else setCampaignFor(body.template, { template: body.template, name: body.name || body.template, sourceValue: body.sourceValue || body.name || body.template, reply: body.reply || "", ownerId: body.ownerId || "", buttons: Array.isArray(body.buttons) ? body.buttons : [], startedTs: Date.now(), until: body.hours ? Date.now() + Number(body.hours) * 3600000 : 0 });
+      else setCampaignFor(body.template, { template: body.template, name: body.name || body.template, sourceValue: body.sourceValue || body.name || body.template, reply: body.reply || "", ownerId: body.ownerId || "", buttons: Array.isArray(body.buttons) ? body.buttons : [], promo: /^[a-z0-9_]{2,40}$/.test(body.promo || "") ? body.promo : "", crmOnly: body.crmOnly === true, startedTs: Date.now(), until: body.hours ? Date.now() + Number(body.hours) * 3600000 : 0 });
       console.log(`🎯 קמפיין לתבנית ${body.template}: ${JSON.stringify(getCampaignFor(body.template))}`);
     } else if (req.method === "POST") {
       if (body.active === false) setCampaign(null);
